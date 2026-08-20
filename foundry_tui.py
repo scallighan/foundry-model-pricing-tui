@@ -157,6 +157,7 @@ class PriceScreen(Screen):
         self._quota: dict[str, Any] = {}
         self._links: dict[str, str] = {}
         self._prices: dict[str, list[tuple[str, float]]] = {}
+        self._tier: dict[str, Any] | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -182,12 +183,16 @@ class PriceScreen(Screen):
             quota = {r.get("sku"): r["quota"] for r in rows if r.get("quota")}
             links = fp.build_price_links(rows, self._region)
             sources = sorted({r.get("price_source") for r in rows if r.get("price_source")})
-            self.app.call_from_thread(self._show, summary, sources, quota, links)
+            tier = None
+            if not getattr(app.cfg, "no_quota", False):
+                tier = fp.fetch_quota_tier(app.cfg.subscription, token)
+            self.app.call_from_thread(self._show, summary, sources, quota, links, tier)
         except Exception as exc:
             self.app.call_from_thread(self._error, str(exc))
 
     def _show(self, summary: list[tuple[str, list[tuple[str, float]]]],
-              sources: list[str], quota: dict[str, Any], links: dict[str, str]) -> None:
+              sources: list[str], quota: dict[str, Any], links: dict[str, str],
+              tier: dict[str, Any] | None = None) -> None:
         status = self.query_one("#status", Label)
         table = self.query_one("#prices", DataTable)
         if not summary:
@@ -195,6 +200,7 @@ class PriceScreen(Screen):
             return
         self._quota = quota
         self._links = links
+        self._tier = tier
         self._prices = {sku: prices for sku, prices in summary}
         src = f"  [dim](source: {', '.join(sources)})[/]" if sources else ""
         status.update(f"Prices are USD per 1M tokens.{src}  "
@@ -226,6 +232,7 @@ class PriceScreen(Screen):
             self._prices.get(sku, []),
             self._quota.get(sku),
             self._links.get(sku),
+            self._tier,
         ))
 
     def _error(self, message: str) -> None:
@@ -248,7 +255,7 @@ class DeploymentDetailScreen(Screen):
 
     def __init__(self, model: str, region: str, sku: str,
                  prices: list[tuple[str, float]], quota: dict[str, Any] | None,
-                 link: str | None) -> None:
+                 link: str | None, tier: dict[str, Any] | None = None) -> None:
         super().__init__()
         self.model = model
         self._region = region
@@ -256,6 +263,7 @@ class DeploymentDetailScreen(Screen):
         self._prices = prices
         self._quota = quota
         self._link = link
+        self._tier = tier
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -282,6 +290,17 @@ class DeploymentDetailScreen(Screen):
                 yield Static(self._link, id="detail-link", markup=False)
             else:
                 yield Static("  No direct pricing link (no retail match).", id="detail-link")
+
+            yield Label("[b]Quota Tier[/] [dim](Azure OpenAI quotas & limits)[/]",
+                        classes="section")
+            if self._tier:
+                yield Static(f"  [b]{fp._fmt_quota_tier(self._tier)}[/]",
+                             id="detail-tier-value")
+            else:
+                yield Static("  [dim]Subscription quota tier unavailable "
+                             "(preview API or insufficient permissions).[/]",
+                             id="detail-tier-value")
+            yield Static(fp.QUOTA_TIER_URL, id="detail-tier", markup=False)
         yield Footer()
 
     def action_go_back(self) -> None:
@@ -298,7 +317,9 @@ class FoundryApp(App):
     #title { padding: 1 1 0 1; }
     .section { padding: 1 1 0 1; }
     #detail-prices, #detail-quota { padding: 0 1; }
-    #detail-link { padding: 0 1 1 1; color: $text-muted; }
+    #detail-link { padding: 0 1; color: $text-muted; }
+    #detail-tier-value { padding: 0 1; }
+    #detail-tier { padding: 0 1 1 1; color: $text-muted; }
     OptionList { height: 1fr; }
     DataTable { height: 1fr; }
     """

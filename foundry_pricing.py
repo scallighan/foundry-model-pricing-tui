@@ -54,6 +54,14 @@ from typing import Any, Iterable
 ARM_ENDPOINT = "https://management.azure.com"
 ARM_API_VERSION = "2025-06-01"
 PROVIDER_API_VERSION = "2021-04-01"
+# Control-plane API that reports the subscription's assigned quota tier.
+QUOTA_TIERS_API_VERSION = "2025-10-01-preview"
+
+# Azure OpenAI quota tiers & limits documentation (not model-specific).
+QUOTA_TIER_URL = (
+    "https://learn.microsoft.com/en-us/azure/foundry/openai/"
+    "quotas-limits?tabs=python%2Ctier1"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +342,48 @@ def _fmt_quota(q: dict[str, Any]) -> str:
     pct = cur / lim * 100
     return (f"{cur:,} / {lim:,} {unit}  "
             f"({pct:.0f}% used, {avail:,} available)")
+
+
+def fetch_quota_tier(subscription: str, token: str) -> dict[str, Any] | None:
+    """Return the subscription's assigned quota-tier properties, or ``None``.
+
+    Uses the CognitiveServices control-plane ``quotaTiers`` API, which is
+    scoped per subscription (not per region). The returned dict looks like::
+
+        {"currentTierName": "Tier 1",
+         "assignmentDate": "2025-10-18T05:09:05Z",
+         "tierUpgradePolicy": "OnceUpgradeIsAvailable"}
+
+    Failures (missing preview API, insufficient permissions, etc.) are
+    non-fatal and simply yield ``None``.
+    """
+    url = (
+        f"{ARM_ENDPOINT}/subscriptions/{subscription}/providers/"
+        f"Microsoft.CognitiveServices/quotaTiers"
+        f"?api-version={QUOTA_TIERS_API_VERSION}"
+    )
+    try:
+        data = _http_get_json(url, {"Authorization": f"Bearer {token}"})
+    except (Exception, SystemExit):  # tier is a best-effort enhancement
+        return None
+    for item in data.get("value", []) or []:
+        props = item.get("properties") or {}
+        if props.get("currentTierName"):
+            return props
+    return None
+
+
+def _fmt_quota_tier(props: dict[str, Any]) -> str:
+    """One-line 'Tier N  (assigned YYYY-MM-DD, upgrade policy: ...)' string."""
+    name = props.get("currentTierName") or "Unknown"
+    extra: list[str] = []
+    date = props.get("assignmentDate")
+    if date:
+        extra.append(f"assigned {str(date)[:10]}")
+    policy = props.get("tierUpgradePolicy")
+    if policy:
+        extra.append(f"upgrade policy: {policy}")
+    return name + (f"  ({', '.join(extra)})" if extra else "")
 
 
 def iter_costs(model_entry: dict[str, Any]) -> Iterable[dict[str, Any]]:
@@ -627,12 +677,17 @@ def cmd_model(args: argparse.Namespace) -> None:
     region = args.location
     rows = attach_model_prices(match, region)
     # Quota is region-specific; only meaningful for a single location.
+    tier = None
     if not getattr(args, "no_quota", False):
         attach_quota(rows, args.subscription, args.location, token)
+        tier = fetch_quota_tier(args.subscription, token)
     if args.json:
-        print(json.dumps(rows, indent=2))
+        out: Any = rows
+        if tier is not None:
+            out = {"quota_tier": tier, "rows": rows}
+        print(json.dumps(out, indent=2))
         return
-    _print_model_summary(rows, region, args.priority)
+    _print_model_summary(rows, region, args.priority, tier)
 
 
 def build_price_summary(rows: list[dict[str, Any]], region: str | None,
@@ -675,7 +730,8 @@ def build_price_summary(rows: list[dict[str, Any]], region: str | None,
 
 
 def _print_model_summary(rows: list[dict[str, Any]], region: str | None,
-                         show_priority: bool) -> None:
+                         show_priority: bool,
+                         tier: dict[str, Any] | None = None) -> None:
     """Print a per-SKU Input / Cached Input / Output price block."""
     scope = region or "all regions"
     header = f"{rows[0]['model_name']}  ({scope})" if rows else "(no costs)"
@@ -694,6 +750,10 @@ def _print_model_summary(rows: list[dict[str, Any]], region: str | None,
     sources = {r.get("price_source") for r in rows if r.get("price_source")}
     if sources:
         print(f"\nPrice source: {', '.join(sorted(sources))}")
+    if tier:
+        print(f"Subscription quota tier: {_fmt_quota_tier(tier)}")
+    if quota_by_sku or tier:
+        print(f"Quota tier & limits: {QUOTA_TIER_URL}")
     # Note token deployments we couldn't price (no retail match).
     unpriced = sorted({
         r.get("sku") for r in rows

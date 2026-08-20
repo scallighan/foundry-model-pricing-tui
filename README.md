@@ -75,7 +75,14 @@ DataZoneStandard
   Quota: 0 / 1,000 K TPM  (0% used, 1,000 available)
 
 Price source: retail
+Subscription quota tier: Tier 1  (assigned 2025-10-18, upgrade policy: OnceUpgradeIsAvailable)
+Quota tier & limits: https://learn.microsoft.com/en-us/azure/foundry/openai/quotas-limits?tabs=python%2Ctier1
 ```
+
+The **subscription quota tier** (Free Tier or Tier 1–6) is read from the
+CognitiveServices `quotaTiers` control-plane API — it's subscription-scoped, so
+it's the same across all regions and models. It's skipped with `--no-quota`, and
+shown as unavailable if the preview API isn't reachable or you lack permission.
 
 Prices are shown **per 1,000,000 tokens**. Quota units come from Azure
 (`K TPM` = thousands of tokens/minute, `K enqueued tokens` for batch, `PTU`,
@@ -130,9 +137,11 @@ python foundry_pricing.py tui
 
 On the pricing screen, **select a deployment (press <kbd>Enter</kbd> or click)
 to drill into a detail view** showing that deployment's prices, its **quota
-usage**, and a **direct Azure Retail Prices API link** for that model +
+usage**, a **direct Azure Retail Prices API link** for that model +
 deployment (a `meterId`-filtered `prices.azure.com/api` URL that returns the raw
-price rows). Flags `--priority` and `--no-quota` behave as in `model`.
+price rows), and the **subscription quota tier** (Tier 1–6) plus a **quota tier
+& limits** link to the Azure OpenAI quotas/limits documentation. Flags
+`--priority` and `--no-quota` behave as in `model`.
 
 ---
 
@@ -152,6 +161,12 @@ price rows). Flags `--priority` and `--no-quota` behave as in `model`.
    `OpenAI.GlobalStandard.gpt-5.4-mini`). Matched per deployment SKU and shown
    as `used / limit UNIT (NN% used, AVAIL available)`. Uses your ARM token — no
    extra credentials.
+4. **Quota tier** — the ARM *quotaTiers* control-plane API
+   (`Microsoft.CognitiveServices/quotaTiers`, preview) reports the
+   subscription's assigned tier (Free Tier or Tier 1–6), which governs the
+   RPM/TPM ceilings each model+deployment type can scale up to. It's
+   subscription-scoped (not per region) and best-effort — unavailable tiers are
+   silently omitted.
 
 ## Common options
 
